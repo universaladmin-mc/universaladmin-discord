@@ -25,6 +25,9 @@ see [its changelog](https://github.com/universaladmin-mc/UniversalAdmin/blob/mai
 
 ### Changed
 
+- UniversalAdmin 2.0 and newer installs this version on its own over 1.x if
+  `update.auto-download` is on. Older ones only announce it: run
+  `/admin update` once.
 - Webhook messages that pile up go out together, up to ten per request, and
   wait as long as Discord's rate limit asks for - a mass ban no longer loses
   messages.
