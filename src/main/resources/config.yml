@@ -1,5 +1,6 @@
 # UniversalAdmin Discord - admin actions in Discord, and (as a bot) staff chat,
-# slash commands and report buttons. Full guide: docs/extensions/discord.md
+# slash commands and report buttons. Full guide:
+# https://universaladmin-mc.github.io/UniversalAdmin/extensions/discord/
 #
 # "webhook": posts admin actions into one channel - set webhook-url below.
 # "bot":     a Discord bot - admin actions, two-way staff chat, /ban, /mute,
@@ -17,8 +18,7 @@ webhook-url: ""
 
 # --- Both modes -----------------------------------------------------------------
 # Which audit events to post. A pattern matches the event type; * matches
-# anything. Every type is listed in the audit log (/admin audit) and in
-# docs/user/audit-log.md.
+# anything. The audit log (/admin audit) shows the type of every entry.
 events:
   - "core:moderation.*"
   - "core:reports.*"
@@ -43,7 +43,8 @@ exclude:
 # Also post attempts that failed or were denied (e.g. a ban without permission).
 include-failures: false
 
-# How the messages look in Discord.
+# The name and picture webhook messages are posted with (a bot has its own).
+# Discord refuses names with "discord" or "clyde" in them.
 username: "UniversalAdmin"
 avatar-url: ""
 # Shown in every message's footer - useful with several servers in one channel.
@@ -52,13 +53,14 @@ server-name: "Minecraft Server"
 # --- Bot mode -------------------------------------------------------------------
 bot:
   # Discord Developer Portal -> your application -> Bot -> Reset Token.
-  # Treat it like a password. Also switch on "Message Content Intent" there.
+  # Treat it like a password. For the staff chat also switch on "Message
+  # Content Intent" there.
   token: ""
   # Your Discord server: User Settings -> Advanced -> Developer Mode on, then
   # right-click the server icon -> Copy Server ID.
   guild-id: ""
-  # Channel ids (right-click a channel -> Copy Channel ID). Leave one empty to
-  # switch that feature off.
+  # Channel ids (right-click a channel -> Copy Channel ID); announcement
+  # channels and threads work too. Leave one empty to switch that feature off.
   channels:
     # Admin actions (the "events"/"exclude" filter above applies).
     log: ""
@@ -77,5 +79,6 @@ bot:
     #   - "universaladmin.moderation.*"
     #   - "universaladmin.reports.*"
     #   - "universaladmin.chat.staff"
-  # Shown under the bot's name; {online} = players online. Empty: nothing.
+  # Shown under the bot's name; {online} = players online, without vanished
+  # staff. Empty: nothing.
   activity: "{online} players online"

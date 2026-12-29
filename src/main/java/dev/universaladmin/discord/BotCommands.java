@@ -1,5 +1,8 @@
 package dev.universaladmin.discord;
 
+import dev.universaladmin.core.time.DurationParseException;
+import dev.universaladmin.core.time.DurationParser;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -22,9 +25,13 @@ final class BotCommands {
     static final String TEMPLATE = "template";
     static final String NOTE = "note";
 
-    private static final Pattern PLAYER_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}|[0-9a-fA-F-]{32,36}");
+    /** A Java name, one with the prefix Bedrock players get from Floodgate (".Steve"), or a UUID. */
+    private static final Pattern PLAYER_NAME = Pattern.compile("[.*+!~-]?[A-Za-z0-9_]{1,16}|[0-9a-fA-F-]{32,36}");
     private static final Pattern TEMPLATE_NAME = Pattern.compile("[A-Za-z0-9_-]{1,64}");
-    private static final Pattern DURATION_TEXT = Pattern.compile("(?i)(\\d+[smhdwy])+|perm(anent)?");
+    private static final Pattern DURATION_TEXT = Pattern.compile("(?i)(\\d{1,10}[smhdw])+|perm(anent)?");
+    private static final String PERMANENT = "permanent";
+    /** Longer than any server lives - and short enough for every date and database. */
+    private static final Duration MAX_DURATION = Duration.ofDays(36_500);
 
     /** One slash command: its name, the {@code /admin} subcommand and which options it takes. */
     record Definition(String name, String adminCommand, List<Option> options) {
@@ -77,12 +84,14 @@ final class BotCommands {
                     : new Result(command.trim().replaceAll("\\s+", " "), null);
         }
         List<String> words = new ArrayList<>(List.of(definition.adminCommand()));
+        boolean openEnd = false;
         for (Option candidate : definition.options()) {
             String value = option.apply(candidate.name());
             if (value == null || value.isBlank()) {
                 if (candidate.required()) {
                     return new Result(null, new Invalid("discord.bot.missing-option"));
                 }
+                openEnd |= candidate.name().equals(DURATION);
                 continue;
             }
             value = value.trim();
@@ -98,18 +107,49 @@ final class BotCommands {
                     }
                 }
                 case DURATION -> {
-                    if (!DURATION_TEXT.matcher(value).matches()) {
+                    Optional<String> duration = duration(value);
+                    if (duration.isEmpty()) {
                         return new Result(null, new Invalid("discord.bot.invalid-duration"));
                     }
-                    if (value.toLowerCase(java.util.Locale.ROOT).startsWith("perm")) {
+                    if (duration.get().equals(PERMANENT)) {
+                        openEnd = true;
                         continue; // no duration = permanent
                     }
+                    value = duration.get();
                 }
-                default -> value = value.replaceAll("\\s+", " ");
+                default -> {
+                    value = value.replaceAll("\\s+", " ");
+                    if (openEnd) {
+                        // /admin ban reads the word after the player as the duration if it is one - without this,
+                        // the reason "7d old account" would end the ban in a week.
+                        words.add(PERMANENT);
+                    }
+                }
             }
             words.add(value);
         }
         return new Result(String.join(" ", words), null);
+    }
+
+    /**
+     * {@code value} as one word UniversalAdmin understands as a duration, or
+     * empty if it does not: a word it does not know would become part of the
+     * reason, and the punishment permanent.
+     */
+    private static Optional<String> duration(String value) {
+        String compact = value.replaceAll("\\s+", "");
+        if (!DURATION_TEXT.matcher(compact).matches()) {
+            return Optional.empty();
+        }
+        try {
+            Optional<Duration> parsed = DurationParser.parse(compact);
+            if (parsed.isEmpty()) {
+                return Optional.of(PERMANENT);
+            }
+            return parsed.get().compareTo(MAX_DURATION) <= 0 ? Optional.of(compact) : Optional.empty();
+        } catch (DurationParseException e) {
+            return Optional.empty(); // 0d
+        }
     }
 
     /**
