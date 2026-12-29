@@ -206,6 +206,12 @@ class BotLogicTest {
     void theAuditLogKnowsTheRealDiscordName() {
         assertEquals("Steve (evil_mod)", DiscordBot.actorName("Steve", "evil_mod"));
         assertEquals("Steve", DiscordBot.actorName("Steve", "steve"));
+        // UniversalAdmin has columns that take 64 characters.
+        String longest = DiscordBot.ACTOR_PREFIX + DiscordBot.actorName("N".repeat(32), "u".repeat(32));
+        assertEquals("Discord:" + "N".repeat(20) + "\u2026 (" + "u".repeat(32) + ")", longest);
+        assertEquals(64, longest.length());
+        assertEquals("N".repeat(19) + "\u2026 (" + "u".repeat(32) + ")",
+                DiscordBot.actorName("N".repeat(19) + "\uD83D\uDE00".repeat(6), "u".repeat(32)), "no half characters");
     }
 
     @Test

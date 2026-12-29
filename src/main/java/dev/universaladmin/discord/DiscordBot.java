@@ -68,6 +68,8 @@ final class DiscordBot {
 
     /** Shown in front of a Discord member's name in game and in the audit log. */
     static final String ACTOR_PREFIX = "Discord:";
+    /** As long as a name can be everywhere UniversalAdmin stores who did something. */
+    private static final int MAX_ACTOR_NAME = 64;
     static final String VIA = "Discord";
 
     private static final String REPORTS_TOPIC = "reports.created";
@@ -127,6 +129,11 @@ final class DiscordBot {
 
     private void connect(int attempt) {
         if (stopped) {
+            return;
+        }
+        ConnectProblem unusable = ConnectProblem.ofToken(config.bot().token());
+        if (unusable != null) {
+            failed(unusable, attempt);
             return;
         }
         try {
@@ -398,8 +405,18 @@ final class DiscordBot {
                 new RolePermissions(config.bot().roles()).forRoles(roles));
     }
 
+    /** The unique name stays whole, a long shown one is cut. */
     static String actorName(String shownName, String uniqueName) {
-        return shownName.equalsIgnoreCase(uniqueName) ? shownName : shownName + " (" + uniqueName + ")";
+        if (shownName.equalsIgnoreCase(uniqueName)) {
+            return shownName;
+        }
+        String unique = " (" + uniqueName + ")";
+        int room = MAX_ACTOR_NAME - ACTOR_PREFIX.length() - unique.length();
+        if (shownName.length() <= room) {
+            return shownName + unique;
+        }
+        int end = Character.isHighSurrogate(shownName.charAt(room - 2)) ? room - 2 : room - 1;
+        return shownName.substring(0, end) + "\u2026" + unique;
     }
 
     /** Runs {@code /admin <commandLine>} as {@code member}; the replies become the answer to their command or button. */

@@ -46,6 +46,9 @@ see [its changelog](https://github.com/universaladmin-mc/UniversalAdmin/blob/mai
 
 ### Fixed
 
+- The console log no longer quotes the bot token or the webhook URL when the
+  token contains a space or `config.yml` has a mistake in that line. If you
+  posted such a log in public, reset the token.
 - `/ban` and `/mute` from Discord without a duration read a reason like "7d
   old account" as the duration, so the ban ended after a week. The other way
   round, durations UniversalAdmin does not know (`1y`) became part of the

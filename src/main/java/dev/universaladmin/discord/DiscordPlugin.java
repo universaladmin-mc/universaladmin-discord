@@ -12,6 +12,7 @@ import java.util.Optional;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.yaml.snakeyaml.error.MarkedYAMLException;
 
 /**
  * UniversalAdmin Discord: loads its config, then registers {@link DiscordModule}
@@ -61,6 +62,15 @@ public final class DiscordPlugin extends JavaPlugin {
         }
     }
 
+    /** Where and what. Never the message of a YAML error: it quotes the line, and that may be the one with the token. */
+    static String mistake(Exception error) {
+        if (error.getCause() instanceof MarkedYAMLException yaml && yaml.getProblemMark() != null) {
+            return "line " + (yaml.getProblemMark().getLine() + 1) + ", column " + (yaml.getProblemMark().getColumn() + 1)
+                    + ": " + yaml.getProblem();
+        }
+        return error instanceof IOException ? error.toString() : "it is not valid YAML";
+    }
+
     /**
      * Reads {@code config.yml}. A file with a mistake in it changes nothing:
      * the bot must not go offline because of a missing quotation mark.
@@ -79,7 +89,7 @@ public final class DiscordPlugin extends JavaPlugin {
             }
         } catch (IOException | InvalidConfigurationException e) {
             getLogger().severe("plugins/UniversalAdminDiscord/config.yml cannot be read - the settings from before stay in use. "
-                    + "Correct this and run /admin discord reload: " + e.getMessage());
+                    + "Correct this and run /admin discord reload: " + mistake(e));
             return false;
         }
         DiscordConfig.problems(file).forEach(problem -> getLogger().warning("config.yml: " + problem));
