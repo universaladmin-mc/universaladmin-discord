@@ -1,18 +1,18 @@
-// UniversalAdmin Discord - the first official extension: mirrors selected
-// audit events (bans, mutes, reports, restarts, ...) into a Discord channel
-// through a webhook. A separate plugin jar, built only against the public
-// API (:universaladmin-api) like any third-party extension would be.
+// UniversalAdmin Discord - admin actions (bans, mutes, reports, restarts,
+// ...) in a Discord channel, through a webhook or a bot with staff chat,
+// slash commands and report buttons. A separate plugin jar, built only
+// against UniversalAdmin's public API like any third-party extension.
 
 plugins {
     java
 }
 
 group = "dev.universaladmin.discord"
-version = "1.6.0"
+version = "2.0.0"
 base.archivesName.set("universaladmin-discord")
 
 /** Also written into plugin.yml ("libraries"), so compile and runtime always match. */
-val jdaVersion = "6.6.0"
+val jdaVersion = "6.8.0"
 
 java {
     toolchain {
@@ -48,6 +48,8 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:5.12.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // First on the classpath: UniversalAdmin's jar brings an older SLF4J that a server never loads.
+    testImplementation("org.slf4j:slf4j-api:2.0.17")
     testImplementation(universalAdmin)
     testImplementation("io.papermc.paper:paper-api:${property("paperApiVersion")}")
     testImplementation("net.dv8tion:JDA:$jdaVersion") {
@@ -80,6 +82,56 @@ tasks.withType<Jar>().configureEach {
     from("LICENSE") {
         into("META-INF")
     }
+}
+
+// Compiling against one version proves nothing for the others: the jar runs on
+// every Paper version from 1.21.7 on and with every UniversalAdmin from
+// oldestUniversaladminVersion on. This checks every API member it uses against
+// the oldest and the newest of both (gradle/binary-check/BinCheck.java);
+// gradle/binary-check/newer-api.txt lists what the code only touches after
+// checking the version of the running UniversalAdmin.
+val jda = "net.dv8tion:JDA:$jdaVersion"
+val binaryCompatibilitySets = mapOf(
+    "oldest" to listOf("io.papermc.paper:paper-api:1.21.7-R0.1-SNAPSHOT",
+            "maven.modrinth:universaladmin:${property("oldestUniversaladminVersion")}", jda),
+    "1.21.11" to listOf("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT", universalAdmin, jda),
+    "newest" to listOf("io.papermc.paper:paper-api:${property("paperApiVersion")}", universalAdmin, jda),
+)
+val binaryCompatibility = tasks.register("binaryCompatibility") {
+    group = "verification"
+    description = "Checks every API member the plugin jar uses against the oldest and newest supported Paper and UniversalAdmin."
+    val pluginJar = tasks.jar.flatMap { it.archiveFile }
+    inputs.file(pluginJar)
+    val java25 = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) }
+    val checker = layout.projectDirectory.file("gradle/binary-check/BinCheck.java").asFile
+    val newerApi = layout.projectDirectory.file("gradle/binary-check/newer-api.txt").asFile
+    val output = layout.buildDirectory.dir("binary-check")
+    doLast {
+        binaryCompatibilitySets.forEach { (name, libraries) ->
+            val api = configurations.detachedConfiguration(*libraries.map { dependencies.create(it) }.toTypedArray()).resolve()
+            val list = output.get().file("$name.txt").asFile
+            list.parentFile.mkdirs()
+            list.writeText(api.joinToString("\n") { it.absolutePath })
+            val arguments = mutableListOf(java25.get().executablePath.asFile.absolutePath, checker.absolutePath,
+                    pluginJar.get().asFile.absolutePath, list.absolutePath)
+            if (name == "oldest") {
+                arguments.add(newerApi.absolutePath)
+            }
+            val result = providers.exec {
+                commandLine(arguments)
+                isIgnoreExitValue = true
+            }
+            logger.lifecycle(result.standardOutput.asText.get().trim())
+            if (result.result.get().exitValue != 0) {
+                throw GradleException("The plugin jar uses API that is missing in the $name set $libraries - see above."
+                        + result.standardError.asText.get())
+            }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn(binaryCompatibility)
 }
 
 tasks.register("printVersion") {
