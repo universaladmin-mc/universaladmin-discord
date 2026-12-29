@@ -13,8 +13,10 @@ import dev.universaladmin.module.ModuleId;
 import dev.universaladmin.permission.PermissionDefault;
 import dev.universaladmin.permission.PermissionDefinition;
 import dev.universaladmin.permission.PermissionNode;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
@@ -36,13 +38,18 @@ final class DiscordModule implements Module {
             .build();
 
     private final Supplier<DiscordConfig> config;
-    private final Runnable reload;
+    private final BooleanSupplier reload;
     private final WebhookClient client;
+    /** Bots a reload replaced, as long as they still say goodbye. */
+    private final List<DiscordBot> retired = new ArrayList<>();
     private UniversalAdmin universalAdmin;
     private Logger logger;
+    private Texts texts;
+    private EmbedFormatter embeds;
     private volatile DiscordBot bot;
 
-    DiscordModule(Supplier<DiscordConfig> config, Runnable reload, WebhookClient client) {
+    /** @param reload reads the config file again; {@code false} if that did not work and the old settings stay */
+    DiscordModule(Supplier<DiscordConfig> config, BooleanSupplier reload, WebhookClient client) {
         this.config = config;
         this.reload = reload;
         this.client = client;
@@ -57,37 +64,45 @@ final class DiscordModule implements Module {
     public void onEnable(ModuleContext context) {
         universalAdmin = context.platform();
         logger = context.logger();
+        texts = new Texts(universalAdmin.messages(), ApiVersion.atLeast("1.9"));
+        embeds = new EmbedFormatter(texts);
         context.registerPermission(new PermissionDefinition(MANAGE, "Test and reload the Discord integration", PermissionDefault.OP));
         context.subscribeAudit(this::onAudit);
         context.registerCommand(new DiscordCommand());
-        context.resources().closeable(this::stopBot);
+        context.resources().closeable(this::stopBots);
         applyMode();
     }
 
     /** Starts or stops the bot to match the configuration, and says what is missing. */
     private synchronized void applyMode() {
-        stopBot();
+        retired.removeIf(DiscordBot::gone);
+        if (bot != null) {
+            bot.retire();
+            retired.add(bot);
+            bot = null;
+        }
+        client.forgetProblems();
         DiscordConfig current = config.get();
         if (current.mode() == DiscordConfig.Mode.BOT) {
             if (!current.bot().configured()) {
                 logger.warning("mode is \"bot\", but bot.token or bot.guild-id is missing in plugins/UniversalAdminDiscord/config.yml "
-                        + "- see docs/extensions/discord.md, then /admin discord reload.");
+                        + "- see https://universaladmin-mc.github.io/UniversalAdmin/extensions/discord/, then /admin discord reload.");
                 return;
             }
-            DiscordBot started = new DiscordBot(universalAdmin, logger);
-            started.start(current);
-            bot = started;
+            bot = new DiscordBot(universalAdmin, logger, current, texts);
+            bot.start();
         } else if (!current.configured()) {
             logger.warning("No valid webhook-url in plugins/UniversalAdminDiscord/config.yml yet - nothing is posted "
                     + "until one is set (then run /admin discord reload).");
         }
     }
 
-    private synchronized void stopBot() {
-        DiscordBot running = bot;
-        bot = null;
-        if (running != null) {
-            running.stop();
+    private synchronized void stopBots() {
+        retired.forEach(DiscordBot::stop);
+        retired.clear();
+        if (bot != null) {
+            bot.stop();
+            bot = null;
         }
     }
 
@@ -100,12 +115,18 @@ final class DiscordModule implements Module {
             }
             return;
         }
-        if (!current.configured()
-                || (!event.success() && !current.includeFailures())
-                || !current.filter().matches(event.type().toString())) {
-            return;
+        if (current.configured() && current.posts(event)) {
+            client.send(current.webhookUrl(), EmbedFormatter.message(embeds.embed(event, current), current));
         }
-        client.send(current.webhookUrl(), EmbedFormatter.payload(event, current));
+    }
+
+    /** The message for what became of a test message. */
+    static String testResult(int status) {
+        return switch (status) {
+            case 401, 403, 404 -> "discord.webhook-gone";
+            case WebhookClient.NOT_SENT -> "discord.test-unreachable";
+            default -> status >= 200 && status < 300 ? "discord.test-ok" : "discord.test-failed";
+        };
     }
 
     /** {@code /admin discord <status|test|reload>}. */
@@ -120,45 +141,66 @@ final class DiscordModule implements Module {
             String sub = invocation.arg(0).map(arg -> arg.toLowerCase(Locale.ROOT)).orElse("status");
             DiscordConfig current = config.get();
             switch (sub) {
-                case "reload" -> {
-                    reload.run();
-                    applyMode();
-                    DiscordConfig reloaded = config.get();
-                    invocation.reply(reloaded.mode() == DiscordConfig.Mode.BOT
-                            ? (reloaded.bot().configured() ? "discord.reloaded-bot" : "discord.bot-not-configured")
-                            : (reloaded.configured() ? "discord.reloaded" : "discord.not-configured"));
-                }
+                case "reload" -> reload(invocation);
                 case "test" -> {
                     if (current.mode() == DiscordConfig.Mode.BOT) {
-                        DiscordBot running = bot;
-                        if (running == null) {
-                            invocation.reply("discord.bot-not-configured");
-                            return;
-                        }
-                        invocation.reply("discord.test-sending");
-                        running.sendTest(invocation.actor().displayName())
-                                .thenAccept(ok -> invocation.reply(ok ? "discord.test-ok" : "discord.test-bot-failed", running.state()));
-                        return;
-                    }
-                    if (!current.configured()) {
-                        invocation.reply("discord.not-configured");
-                        return;
-                    }
-                    invocation.reply("discord.test-sending");
-                    client.send(current.webhookUrl(), EmbedFormatter.testPayload(current, invocation.actor().displayName()))
-                            .thenAccept(status -> invocation.reply(status >= 200 && status < 300 ? "discord.test-ok" : "discord.test-failed",
-                                    String.valueOf(status)));
-                }
-                default -> {
-                    if (current.mode() == DiscordConfig.Mode.BOT) {
-                        DiscordBot running = bot;
-                        invocation.reply(running == null ? "discord.bot-not-configured" : "discord.status-bot",
-                                running == null ? "" : running.state());
+                        testBot(invocation, current);
                     } else {
-                        invocation.reply(current.configured() ? "discord.status-on" : "discord.not-configured",
-                                String.join(", ", current.events()));
+                        testWebhook(invocation, current);
                     }
                 }
+                default -> status(invocation, current);
+            }
+        }
+
+        private void reload(CommandInvocation invocation) {
+            if (!reload.getAsBoolean()) {
+                invocation.reply("discord.reload-failed");
+                return;
+            }
+            applyMode();
+            DiscordConfig reloaded = config.get();
+            invocation.reply(reloaded.mode() == DiscordConfig.Mode.BOT
+                    ? (reloaded.bot().configured() ? "discord.reloaded-bot" : "discord.bot-not-configured")
+                    : (reloaded.configured() ? "discord.reloaded" : "discord.not-configured"));
+        }
+
+        private void testBot(CommandInvocation invocation, DiscordConfig current) {
+            DiscordBot running = bot;
+            if (running == null) {
+                invocation.reply("discord.bot-not-configured");
+                return;
+            }
+            if (current.bot().anyChannel().isEmpty()) {
+                invocation.reply("discord.test-no-channel");
+                return;
+            }
+            invocation.reply("discord.test-sending");
+            String state = running.state(); // here, in the language of whoever asked
+            running.sendTest(invocation.actor().displayName())
+                    .thenAccept(ok -> invocation.reply(ok ? "discord.test-ok" : "discord.test-bot-failed", state));
+        }
+
+        private void testWebhook(CommandInvocation invocation, DiscordConfig current) {
+            if (!current.configured()) {
+                invocation.reply("discord.not-configured");
+                return;
+            }
+            invocation.reply("discord.test-sending");
+            client.forgetProblems();
+            client.send(current.webhookUrl(), EmbedFormatter.message(embeds.testEmbed(current, invocation.actor().displayName()), current))
+                    .thenAccept(status -> invocation.reply(testResult(status), String.valueOf(status)));
+        }
+
+        private void status(CommandInvocation invocation, DiscordConfig current) {
+            if (current.mode() == DiscordConfig.Mode.BOT) {
+                DiscordBot running = bot;
+                invocation.reply(running == null ? "discord.bot-not-configured" : "discord.status-bot",
+                        running == null ? "" : running.state());
+            } else {
+                invocation.reply(!current.configured() ? "discord.not-configured"
+                                : client.refused(current.webhookUrl()) ? "discord.webhook-gone" : "discord.status-on",
+                        String.join(", ", current.events()));
             }
         }
 

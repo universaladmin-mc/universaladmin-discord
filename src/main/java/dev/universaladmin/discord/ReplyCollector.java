@@ -2,6 +2,7 @@ package dev.universaladmin.discord;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -38,14 +39,14 @@ final class ReplyCollector implements Consumer<Component> {
 
     /** Starts the "no reply" fallback. */
     ReplyCollector start() {
-        timer.schedule(() -> {
+        schedule(() -> {
             synchronized (this) {
                 if (!lines.isEmpty()) {
                     return;
                 }
             }
             output.accept(noReply);
-        }, NO_REPLY_MILLIS, TimeUnit.MILLISECONDS);
+        }, NO_REPLY_MILLIS);
         return this;
     }
 
@@ -62,7 +63,16 @@ final class ReplyCollector implements Consumer<Component> {
             }
             scheduled = true;
         }
-        timer.schedule(this::flush, SETTLE_MILLIS, TimeUnit.MILLISECONDS);
+        schedule(this::flush, SETTLE_MILLIS);
+    }
+
+    /** Without a timer - the bot was switched off by the very command that answers - there is nothing to wait for. */
+    private void schedule(Runnable task, long delayMillis) {
+        try {
+            timer.schedule(task, delayMillis, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException stopped) {
+            task.run();
+        }
     }
 
     private void flush() {

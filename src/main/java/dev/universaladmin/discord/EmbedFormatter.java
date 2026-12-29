@@ -9,13 +9,21 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Turns an {@link AuditEvent} into a Discord webhook payload: one embed with
- * a readable title, the audit summary, staff member / player / reason fields
- * and a colour per kind of action. Mentions are always disabled
- * ({@code allowed_mentions.parse = []}), so a reason containing
+ * Turns an {@link AuditEvent} into a Discord embed: a readable title and
+ * sentence in the server's language ({@link EventText}), staff member /
+ * player / reason fields and a colour per kind of action. Text from the
+ * game is escaped ({@link Markdown}) and cut to Discord's limits here, so
+ * an {@link Embed} can be sent as it is. Webhook messages always switch
+ * mentions off ({@code allowed_mentions.parse = []}), so a reason containing
  * {@code @everyone} can never ping anyone.
  */
 final class EmbedFormatter {
+
+    /** Discord allows 4096 for the description, but only 6000 for a whole embed. */
+    private static final int MAX_DESCRIPTION = 2000;
+    private static final int MAX_FIELD = 1024;
+    private static final int MAX_NAME = 256;
+    private static final int MAX_FOOTER = 300;
 
     private static final int RED = 0xE74C3C;
     private static final int DARK_RED = 0x992D22;
@@ -25,7 +33,11 @@ final class EmbedFormatter {
     private static final int BLUE = 0x3498DB;
     private static final int GRAY = 0x95A5A6;
 
-    /** Title and colour for the event types an admin cares about most; anything else gets a generic one. */
+    /**
+     * Colour - and the title for a UniversalAdmin without translated ones -
+     * of the event types an admin cares about most; anything else gets a
+     * generic one.
+     */
     private static final Map<String, Style> STYLES = Map.ofEntries(
             Map.entry("core:moderation.kick", new Style("Kick", YELLOW)),
             Map.entry("core:moderation.ban", new Style("Ban", RED)),
@@ -48,83 +60,101 @@ final class EmbedFormatter {
             Map.entry("core:server.maintenance.enable", new Style("Maintenance on", ORANGE)),
             Map.entry("core:server.maintenance.disable", new Style("Maintenance off", GREEN)));
 
-    private EmbedFormatter() {
+    private final Texts texts;
+
+    EmbedFormatter(Texts texts) {
+        this.texts = texts;
     }
 
-    /** One embed for an audit event - shared by the webhook ({@link #payload}) and the bot. */
+    /** One embed, ready for Discord - shared by the webhook ({@link #message}) and the bot. */
     record Embed(String title, String description, int color, List<Field> fields, String footer, Instant timestamp) {
 
         record Field(String name, String value, boolean inline) {
         }
+
+        /** What counts towards Discord's limit of 6000 characters for all embeds of a message. */
+        int characters() {
+            int fieldCharacters = fields.stream().mapToInt(field -> field.name().length() + field.value().length()).sum();
+            return title.length() + description.length() + footer.length() + fieldCharacters;
+        }
     }
 
-    static Embed embed(AuditEvent event, DiscordConfig config) {
+    /**
+     * One embed as webhook JSON.
+     *
+     * @param identity   the name and avatar it is posted with - embeds with the same one can share a message
+     * @param characters see {@link Embed#characters()}
+     */
+    record WebhookMessage(String identity, String embed, int characters) {
+
+        /** The request body for several embeds with the same identity (at most ten). */
+        static String payload(List<WebhookMessage> messages) {
+            StringBuilder embeds = new StringBuilder();
+            for (WebhookMessage message : messages) {
+                embeds.append(embeds.isEmpty() ? "" : ",").append(message.embed());
+            }
+            return "{" + messages.get(0).identity() + ",\"allowed_mentions\":{\"parse\":[]},\"embeds\":[" + embeds + "]}";
+        }
+    }
+
+    Embed embed(AuditEvent event, DiscordConfig config) {
         String type = event.type().toString();
         Style style = STYLES.getOrDefault(type, new Style(fallbackTitle(type), BLUE));
-        int color = event.success() ? style.color() : GRAY;
-        String title = event.success() ? style.title() : style.title() + " (failed)";
+        String title = EventText.title(texts, event).orElse(style.title());
         List<Embed.Field> fields = new ArrayList<>();
-        fields.add(field("Staff", event.actor().displayName(), true));
+        fields.add(field("staff", event.actor().displayName(), MAX_NAME, true));
         if (event.target() != null) {
-            fields.add(field("Target", event.target().displayName(), true));
+            fields.add(field("target", event.target().displayName(), MAX_NAME, true));
         }
         if (event.reason() != null && !event.reason().isBlank()) {
-            fields.add(field("Reason", event.reason(), false));
+            fields.add(field("reason", event.reason(), MAX_FIELD, false));
         }
         if (event.oldValue() != null || event.newValue() != null) {
-            fields.add(field("Change", String.valueOf(event.oldValue()) + " → " + event.newValue(), false));
+            fields.add(field("change", (event.oldValue() == null ? "-" : event.oldValue())
+                    + " → " + (event.newValue() == null ? "-" : event.newValue()), MAX_FIELD, false));
         }
-        return new Embed(limit(title, 256), limit(event.summary(), 4000), color, fields,
-                limit(config.serverName() + " • " + type, 2048), event.timestamp());
+        return new Embed(
+                limit(event.success() ? title : texts.get("discord.embed.failed", title), 256),
+                Markdown.text(EventText.sentence(texts, event).orElse(event.summary()), MAX_DESCRIPTION),
+                event.success() ? style.color() : GRAY,
+                fields,
+                limit(config.serverName() + " • " + type, MAX_FOOTER),
+                event.timestamp());
     }
 
-    static String payload(AuditEvent event, DiscordConfig config) {
-        Embed embed = embed(event, config);
+    /** The message for {@code /admin discord test}. */
+    Embed testEmbed(DiscordConfig config, String sentBy) {
+        return new Embed(
+                limit(texts.get("discord.embed.test-title"), 256),
+                Markdown.text(texts.get("discord.embed.test-text", sentBy, config.serverName()), MAX_DESCRIPTION),
+                GREEN,
+                List.of(),
+                limit(config.serverName(), MAX_FOOTER),
+                Instant.now());
+    }
+
+    static WebhookMessage message(Embed embed, DiscordConfig config) {
         StringBuilder fields = new StringBuilder();
         for (Embed.Field field : embed.fields()) {
-            appendField(fields, field.name(), field.value(), field.inline());
+            fields.append(fields.isEmpty() ? "" : ",")
+                    .append("{\"name\":").append(Json.string(field.name()))
+                    .append(",\"value\":").append(Json.string(field.value()))
+                    .append(",\"inline\":").append(field.inline()).append('}');
         }
-
-        StringBuilder json = new StringBuilder(512);
-        json.append('{');
-        json.append("\"username\":").append(Json.string(config.username()));
-        if (!config.avatarUrl().isEmpty()) {
-            json.append(",\"avatar_url\":").append(Json.string(config.avatarUrl()));
-        }
-        json.append(",\"allowed_mentions\":{\"parse\":[]}");
-        json.append(",\"embeds\":[{");
-        json.append("\"title\":").append(Json.string(embed.title()));
-        json.append(",\"description\":").append(Json.string(embed.description()));
-        json.append(",\"color\":").append(embed.color());
-        json.append(",\"fields\":[").append(fields).append(']');
-        json.append(",\"footer\":{\"text\":").append(Json.string(embed.footer())).append('}');
-        json.append(",\"timestamp\":").append(Json.string(DateTimeFormatter.ISO_INSTANT.format(embed.timestamp())));
-        json.append("}]}");
-        return json.toString();
+        String identity = "\"username\":" + Json.string(config.username())
+                + (config.avatarUrl().isEmpty() ? "" : ",\"avatar_url\":" + Json.string(config.avatarUrl()));
+        String json = "{\"title\":" + Json.string(embed.title())
+                + ",\"description\":" + Json.string(embed.description())
+                + ",\"color\":" + embed.color()
+                + ",\"fields\":[" + fields + "]"
+                + ",\"footer\":{\"text\":" + Json.string(embed.footer()) + "}"
+                + ",\"timestamp\":" + Json.string(DateTimeFormatter.ISO_INSTANT.format(embed.timestamp())) + "}";
+        return new WebhookMessage(identity, json, embed.characters());
     }
 
-    /** A plain test message for {@code /admin discord test}. */
-    static String testPayload(DiscordConfig config, String sentBy) {
-        return "{\"username\":" + Json.string(config.username())
-                + (config.avatarUrl().isEmpty() ? "" : ",\"avatar_url\":" + Json.string(config.avatarUrl()))
-                + ",\"allowed_mentions\":{\"parse\":[]}"
-                + ",\"embeds\":[{\"title\":\"UniversalAdmin is connected\",\"description\":"
-                + Json.string("Test message sent by " + sentBy + " from " + config.serverName() + ".")
-                + ",\"color\":" + GREEN
-                + ",\"timestamp\":" + Json.string(DateTimeFormatter.ISO_INSTANT.format(Instant.now())) + "}]}";
-    }
-
-    private static Embed.Field field(String name, String value, boolean inline) {
-        return new Embed.Field(name, limit(value == null || value.isBlank() ? "-" : value, 1024), inline);
-    }
-
-    private static void appendField(StringBuilder fields, String name, String value, boolean inline) {
-        if (!fields.isEmpty()) {
-            fields.append(',');
-        }
-        fields.append("{\"name\":").append(Json.string(name))
-                .append(",\"value\":").append(Json.string(limit(value == null || value.isBlank() ? "-" : value, 1024)))
-                .append(",\"inline\":").append(inline).append('}');
+    private Embed.Field field(String name, String value, int max, boolean inline) {
+        return new Embed.Field(texts.get("discord.embed." + name),
+                value == null || value.isBlank() ? "-" : Markdown.text(value, max), inline);
     }
 
     /** {@code core:worlds.time.set} → {@code Worlds: time set}. */
@@ -138,7 +168,11 @@ final class EmbedFormatter {
     }
 
     static String limit(String value, int max) {
-        return value.length() <= max ? value : value.substring(0, max - 1) + "…";
+        if (value.length() <= max) {
+            return value;
+        }
+        int end = Character.isHighSurrogate(value.charAt(max - 2)) ? max - 2 : max - 1;
+        return value.substring(0, end) + "…";
     }
 
     private record Style(String title, int color) {

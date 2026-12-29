@@ -1,0 +1,9 @@
+# What the extension uses only after checking (or catching) that the running
+# UniversalAdmin has it - see BinCheck.java. Everything else must exist in the
+# oldest supported version.
+
+# API 1.5 (UniversalAdmin 1.6), DiscordPlugin catches its absence
+dev/universaladmin/extension/ExtensionManager.updatesFrom
+
+# API 1.9 (UniversalAdmin 1.10), Texts
+dev/universaladmin/localization/LocaleScope
